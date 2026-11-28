@@ -763,6 +763,66 @@ CREATE TABLE favorites (
 );
 
 
+
+
+-- ============================================================
+-- 25. REVIEW LIKES
+-- ============================================================
+
+CREATE TABLE review_likes (
+    id BIGINT NOT NULL AUTO_INCREMENT,
+
+    review_type VARCHAR(10) NOT NULL,
+    review_id BIGINT NOT NULL,
+    user_id BIGINT UNSIGNED NOT NULL,
+
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    PRIMARY KEY (id),
+
+    UNIQUE KEY uq_review_like_user (review_type, review_id, user_id),
+    KEY ix_review_like_review (review_type, review_id),
+    KEY fk_review_likes_user (user_id),
+
+    CONSTRAINT fk_review_likes_user
+        FOREIGN KEY (user_id)
+        REFERENCES users(id)
+        ON DELETE CASCADE
+        ON UPDATE CASCADE
+);
+
+
+-- ============================================================
+-- 26. REVIEW COMMENTS
+-- ============================================================
+
+CREATE TABLE review_comments (
+    id BIGINT NOT NULL AUTO_INCREMENT,
+
+    review_type VARCHAR(10) NOT NULL,
+    review_id BIGINT NOT NULL,
+    user_id BIGINT UNSIGNED NOT NULL,
+
+    comment_text VARCHAR(2000) NOT NULL,
+
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+        ON UPDATE CURRENT_TIMESTAMP,
+
+    PRIMARY KEY (id),
+
+    KEY ix_review_comment_review (review_type, review_id),
+    KEY ix_review_comment_user (user_id),
+
+    CONSTRAINT fk_review_comments_user
+        FOREIGN KEY (user_id)
+        REFERENCES users(id)
+        ON DELETE CASCADE
+        ON UPDATE CASCADE
+);
+
+
+
 -- ============================================================
 -- END OF SCHEMA
 -- ============================================================

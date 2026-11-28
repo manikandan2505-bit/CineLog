@@ -7,366 +7,434 @@ from app.models import (
     ShowReview,
     Movie,
     MovieReview,
-    User
+    User,
+    Season,
+    Episode,
 )
 from app.schemas import (
     ShowReviewCreate,
     ShowReviewResponse,
     MovieReviewCreate,
-    MovieReviewResponse
+    MovieReviewResponse,
 )
 from app.security import get_current_user
 
 
-router = APIRouter(
-    prefix="/reviews",
-    tags=["Reviews"]
-)
+router = APIRouter(prefix="/reviews", tags=["Reviews"])
 
+
+def _clean_review_text(review_text: str) -> str:
+    """Trim review text and reject reviews that are empty after trimming."""
+    cleaned_text = review_text.strip()
+    if not cleaned_text:
+        raise HTTPException(
+            status_code=400,
+            detail="Review cannot be empty",
+        )
+    return cleaned_text
 
 # =========================================================
-# CREATE TV SHOW REVIEW
+# TV SHOW REVIEWS
 # =========================================================
 
 @router.post(
     "/tv-shows/{tv_show_id}",
     response_model=ShowReviewResponse,
-    status_code=201
+    status_code=201,
 )
 def create_tv_show_review(
     tv_show_id: int,
     review_data: ShowReviewCreate,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(get_current_user),
 ):
-
-    # -----------------------------------------------------
-    # Check TV show
-    # -----------------------------------------------------
-
-    tv_show = (
-        db.query(TVShow)
-        .filter(TVShow.id == tv_show_id)
-        .first()
-    )
-
+    tv_show = db.query(TVShow).filter(TVShow.id == tv_show_id).first()
     if not tv_show:
-        raise HTTPException(
-            status_code=404,
-            detail="TV show not found"
-        )
-
-    # -----------------------------------------------------
-    # Validate review
-    # -----------------------------------------------------
-
-    if not review_data.review_text.strip():
-        raise HTTPException(
-            status_code=400,
-            detail="Review cannot be empty"
-        )
-
-    # -----------------------------------------------------
-    # Create review
-    # -----------------------------------------------------
+        raise HTTPException(status_code=404, detail="TV show not found")
 
     new_review = ShowReview(
         user_id=current_user.id,
         tv_show_id=tv_show_id,
-        review_text=review_data.review_text,
-        contains_spoilers=review_data.contains_spoilers
+        review_text=_clean_review_text(review_data.review_text),
+        contains_spoilers=review_data.contains_spoilers,
+        review_scope="overall",
+        season_id=None,
+        episode_id=None,
     )
 
     db.add(new_review)
     db.commit()
     db.refresh(new_review)
-
     return new_review
 
 
-# =========================================================
-# GET TV SHOW REVIEWS
-# =========================================================
-
 @router.get(
     "/tv-shows/{tv_show_id}",
-    response_model=list[ShowReviewResponse]
+    response_model=list[ShowReviewResponse],
 )
 def get_tv_show_reviews(
     tv_show_id: int,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
 ):
-
-    # -----------------------------------------------------
-    # Check TV show
-    # -----------------------------------------------------
-
-    tv_show = (
-        db.query(TVShow)
-        .filter(TVShow.id == tv_show_id)
-        .first()
-    )
-
+    tv_show = db.query(TVShow).filter(TVShow.id == tv_show_id).first()
     if not tv_show:
-        raise HTTPException(
-            status_code=404,
-            detail="TV show not found"
-        )
+        raise HTTPException(status_code=404, detail="TV show not found")
 
-    # -----------------------------------------------------
-    # Get reviews
-    # -----------------------------------------------------
-
-    reviews = (
+    return (
         db.query(ShowReview)
         .filter(
-            ShowReview.tv_show_id == tv_show_id
+            ShowReview.tv_show_id == tv_show_id,
+            ShowReview.review_scope == "overall",
         )
-        .order_by(
-            ShowReview.created_at.desc()
-        )
+        .order_by(ShowReview.created_at.desc())
         .all()
     )
 
-    return reviews
 
-
-# =========================================================
-# UPDATE TV SHOW REVIEW
-# =========================================================
-
-@router.put(
-    "/{review_id}",
-    response_model=ShowReviewResponse
-)
-def update_tv_show_review(
-    review_id: int,
-    review_data: ShowReviewCreate,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user)
-):
-
-    # -----------------------------------------------------
-    # Validate review
-    # -----------------------------------------------------
-
-    if not review_data.review_text.strip():
-        raise HTTPException(
-            status_code=400,
-            detail="Review cannot be empty"
-        )
-
-    # -----------------------------------------------------
-    # Find user's review
-    # -----------------------------------------------------
-
-    review = (
-        db.query(ShowReview)
-        .filter(
-            ShowReview.id == review_id,
-            ShowReview.user_id == current_user.id
-        )
-        .first()
-    )
-
-    if not review:
-        raise HTTPException(
-            status_code=404,
-            detail="Review not found"
-        )
-
-    # -----------------------------------------------------
-    # Update
-    # -----------------------------------------------------
-
-    review.review_text = review_data.review_text
-    review.contains_spoilers = (
-        review_data.contains_spoilers
-    )
-
-    db.commit()
-    db.refresh(review)
-
-    return review
-
-
-# =========================================================
-# DELETE TV SHOW REVIEW
-# =========================================================
-
-@router.delete(
-    "/{review_id}"
-)
-def delete_tv_show_review(
-    review_id: int,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user)
-):
-
-    review = (
-        db.query(ShowReview)
-        .filter(
-            ShowReview.id == review_id,
-            ShowReview.user_id == current_user.id
-        )
-        .first()
-    )
-
-    if not review:
-        raise HTTPException(
-            status_code=404,
-            detail="Review not found"
-        )
-
-    db.delete(review)
-    db.commit()
-
-    return {
-        "message": "TV show review deleted",
-        "review_id": review_id
-    }
+# ---------------------------------------------------------
+# SEASON REVIEWS
+# ---------------------------------------------------------
 
 @router.post(
-    "/movies/{movie_id}",
-    response_model=MovieReviewResponse,
-    status_code=201
+    "/tv-shows/{tv_show_id}/seasons/{season_id}",
+    response_model=ShowReviewResponse,
+    status_code=201,
 )
-def create_movie_review(
-    movie_id: int,
-    review_data: MovieReviewCreate,
+def create_season_review(
+    tv_show_id: int,
+    season_id: int,
+    review_data: ShowReviewCreate,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(get_current_user),
 ):
-    movie = (
-        db.query(Movie)
-        .filter(Movie.id == movie_id)
+    tv_show = db.query(TVShow).filter(TVShow.id == tv_show_id).first()
+    if not tv_show:
+        raise HTTPException(status_code=404, detail="TV show not found")
+
+    season = (
+        db.query(Season)
+        .filter(
+            Season.id == season_id,
+            Season.tv_show_id == tv_show_id,
+        )
         .first()
     )
-
-    if not movie:
+    if not season:
         raise HTTPException(
             status_code=404,
-            detail="Movie not found"
+            detail="Season not found for this TV show",
         )
 
-    if not review_data.review_text.strip():
-        raise HTTPException(
-            status_code=400,
-            detail="Review cannot be empty"
-        )
-
-    review = MovieReview(
+    review = ShowReview(
         user_id=current_user.id,
-        movie_id=movie_id,
-        review_text=review_data.review_text.strip(),
-        contains_spoilers=review_data.contains_spoilers
+        tv_show_id=tv_show_id,
+        review_text=_clean_review_text(review_data.review_text),
+        contains_spoilers=review_data.contains_spoilers,
+        review_scope="season",
+        season_id=season_id,
+        episode_id=None,
     )
 
     db.add(review)
     db.commit()
     db.refresh(review)
+    return review
 
+
+@router.get(
+    "/tv-shows/{tv_show_id}/seasons/{season_id}",
+    response_model=list[ShowReviewResponse],
+)
+def get_season_reviews(
+    tv_show_id: int,
+    season_id: int,
+    db: Session = Depends(get_db),
+):
+    tv_show = db.query(TVShow).filter(TVShow.id == tv_show_id).first()
+    if not tv_show:
+        raise HTTPException(status_code=404, detail="TV show not found")
+
+    season = (
+        db.query(Season)
+        .filter(
+            Season.id == season_id,
+            Season.tv_show_id == tv_show_id,
+        )
+        .first()
+    )
+    if not season:
+        raise HTTPException(
+            status_code=404,
+            detail="Season not found for this TV show",
+        )
+
+    return (
+        db.query(ShowReview)
+        .filter(
+            ShowReview.tv_show_id == tv_show_id,
+            ShowReview.review_scope == "season",
+            ShowReview.season_id == season_id,
+        )
+        .order_by(ShowReview.created_at.desc())
+        .all()
+    )
+
+
+# ---------------------------------------------------------
+# EPISODE REVIEWS
+# ---------------------------------------------------------
+
+@router.post(
+    "/tv-shows/{tv_show_id}/episodes/{episode_id}",
+    response_model=ShowReviewResponse,
+    status_code=201,
+)
+def create_episode_review(
+    tv_show_id: int,
+    episode_id: int,
+    review_data: ShowReviewCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    tv_show = db.query(TVShow).filter(TVShow.id == tv_show_id).first()
+    if not tv_show:
+        raise HTTPException(status_code=404, detail="TV show not found")
+
+    episode = (
+        db.query(Episode)
+        .join(Season, Episode.season_id == Season.id)
+        .filter(
+            Episode.id == episode_id,
+            Season.tv_show_id == tv_show_id,
+        )
+        .first()
+    )
+    if not episode:
+        raise HTTPException(
+            status_code=404,
+            detail="Episode not found for this TV show",
+        )
+
+    review = ShowReview(
+        user_id=current_user.id,
+        tv_show_id=tv_show_id,
+        review_text=_clean_review_text(review_data.review_text),
+        contains_spoilers=review_data.contains_spoilers,
+        review_scope="episode",
+        season_id=None,
+        episode_id=episode_id,
+    )
+
+    db.add(review)
+    db.commit()
+    db.refresh(review)
+    return review
+
+
+@router.get(
+    "/tv-shows/{tv_show_id}/episodes/{episode_id}",
+    response_model=list[ShowReviewResponse],
+)
+def get_episode_reviews(
+    tv_show_id: int,
+    episode_id: int,
+    db: Session = Depends(get_db),
+):
+    tv_show = db.query(TVShow).filter(TVShow.id == tv_show_id).first()
+    if not tv_show:
+        raise HTTPException(status_code=404, detail="TV show not found")
+
+    episode = (
+        db.query(Episode)
+        .join(Season, Episode.season_id == Season.id)
+        .filter(
+            Episode.id == episode_id,
+            Season.tv_show_id == tv_show_id,
+        )
+        .first()
+    )
+    if not episode:
+        raise HTTPException(
+            status_code=404,
+            detail="Episode not found for this TV show",
+        )
+
+    return (
+        db.query(ShowReview)
+        .filter(
+            ShowReview.tv_show_id == tv_show_id,
+            ShowReview.review_scope == "episode",
+            ShowReview.episode_id == episode_id,
+        )
+        .order_by(ShowReview.created_at.desc())
+        .all()
+    )
+
+
+# ---------------------------------------------------------
+# UPDATE / DELETE TV SHOW REVIEWS
+# ---------------------------------------------------------
+
+@router.put(
+    "/{review_id}",
+    response_model=ShowReviewResponse,
+)
+def update_tv_show_review(
+    review_id: int,
+    review_data: ShowReviewCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    review = (
+        db.query(ShowReview)
+        .filter(
+            ShowReview.id == review_id,
+            ShowReview.user_id == current_user.id,
+        )
+        .first()
+    )
+    if not review:
+        raise HTTPException(
+            status_code=404,
+            detail="TV show review not found",
+        )
+
+    # Update only review content; preserve its scope and associations.
+    review.review_text = _clean_review_text(review_data.review_text)
+    review.contains_spoilers = review_data.contains_spoilers
+
+    db.commit()
+    db.refresh(review)
+    return review
+
+
+@router.delete("/{review_id}")
+def delete_tv_show_review(
+    review_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    review = (
+        db.query(ShowReview)
+        .filter(
+            ShowReview.id == review_id,
+            ShowReview.user_id == current_user.id,
+        )
+        .first()
+    )
+    if not review:
+        raise HTTPException(
+            status_code=404,
+            detail="TV show review not found",
+        )
+
+    db.delete(review)
+    db.commit()
+    return {
+        "message": "TV show review deleted",
+        "review_id": review_id,
+    }
+
+
+# =========================================================
+# MOVIE REVIEWS
+# =========================================================
+
+@router.post(
+    "/movies/{movie_id}",
+    response_model=MovieReviewResponse,
+    status_code=201,
+)
+def create_movie_review(
+    movie_id: int,
+    review_data: MovieReviewCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    movie = db.query(Movie).filter(Movie.id == movie_id).first()
+    if not movie:
+        raise HTTPException(status_code=404, detail="Movie not found")
+
+    review = MovieReview(
+        user_id=current_user.id,
+        movie_id=movie_id,
+        review_text=_clean_review_text(review_data.review_text),
+        contains_spoilers=review_data.contains_spoilers,
+    )
+
+    db.add(review)
+    db.commit()
+    db.refresh(review)
     return review
 
 
 @router.get(
     "/movies/{movie_id}",
-    response_model=list[MovieReviewResponse]
+    response_model=list[MovieReviewResponse],
 )
 def get_movie_reviews(
     movie_id: int,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user)
 ):
-    movie = (
-        db.query(Movie)
-        .filter(Movie.id == movie_id)
-        .first()
-    )
-
+    """Public endpoint: reading reviews does not require authentication."""
+    movie = db.query(Movie).filter(Movie.id == movie_id).first()
     if not movie:
-        raise HTTPException(
-            status_code=404,
-            detail="Movie not found"
-        )
+        raise HTTPException(status_code=404, detail="Movie not found")
 
-    reviews = (
+    return (
         db.query(MovieReview)
         .filter(MovieReview.movie_id == movie_id)
         .order_by(MovieReview.created_at.desc())
         .all()
     )
 
-    return reviews
-
 
 @router.put(
     "/movies/{review_id}",
-    response_model=MovieReviewResponse
+    response_model=MovieReviewResponse,
 )
 def update_movie_review(
     review_id: int,
     review_data: MovieReviewCreate,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(get_current_user),
 ):
     review = (
         db.query(MovieReview)
         .filter(
             MovieReview.id == review_id,
-            MovieReview.user_id == current_user.id
+            MovieReview.user_id == current_user.id,
         )
         .first()
     )
-
     if not review:
-        raise HTTPException(
-            status_code=404,
-            detail="Movie review not found"
-        )
+        raise HTTPException(status_code=404, detail="Movie review not found")
 
-    if not review_data.review_text.strip():
-        raise HTTPException(
-            status_code=400,
-            detail="Review cannot be empty"
-        )
-
-    review.review_text = review_data.review_text.strip()
+    review.review_text = _clean_review_text(review_data.review_text)
     review.contains_spoilers = review_data.contains_spoilers
 
     db.commit()
     db.refresh(review)
-
     return review
 
 
-@router.delete(
-    "/movies/{review_id}"
-)
+@router.delete("/movies/{review_id}")
 def delete_movie_review(
     review_id: int,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(get_current_user),
 ):
     review = (
         db.query(MovieReview)
         .filter(
             MovieReview.id == review_id,
-            MovieReview.user_id == current_user.id
+            MovieReview.user_id == current_user.id,
         )
         .first()
     )
-
     if not review:
-        raise HTTPException(
-            status_code=404,
-            detail="Movie review not found"
-        )
+        raise HTTPException(status_code=404, detail="Movie review not found")
 
     db.delete(review)
     db.commit()
-
-    return {
-        "message": "Movie review deleted",
-        "review_id": review_id
-    }
+    return {"message": "Movie review deleted", "review_id": review_id}

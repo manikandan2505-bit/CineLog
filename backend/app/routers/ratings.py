@@ -1,3 +1,5 @@
+from decimal import Decimal, InvalidOperation
+
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
@@ -28,6 +30,35 @@ router = APIRouter(
 )
 
 
+def _validate_rating(value: float | None) -> None:
+    """Validate a CineLog rating: 0.5 through 5.0, in half-star steps."""
+    if value is None:
+        raise HTTPException(
+            status_code=400,
+            detail="Rating is required"
+        )
+
+    try:
+        rating = Decimal(str(value))
+    except (InvalidOperation, ValueError, TypeError):
+        raise HTTPException(
+            status_code=400,
+            detail="Rating must be a valid number"
+        )
+
+    if not rating.is_finite() or rating < Decimal("0.5") or rating > Decimal("5.0"):
+        raise HTTPException(
+            status_code=400,
+            detail="Rating must be between 0.5 and 5.0"
+        )
+
+    if rating * 2 != (rating * 2).to_integral_value():
+        raise HTTPException(
+            status_code=400,
+            detail="Rating must use 0.5 star increments"
+        )
+
+
 # =========================================================
 # MOVIE RATINGS
 # =========================================================
@@ -44,17 +75,7 @@ def rate_movie(
     current_user: User = Depends(get_current_user)
 ):
 
-    if rating_data.rating < 0.5 or rating_data.rating > 5.0:
-        raise HTTPException(
-            status_code=400,
-            detail="Rating must be between 0.5 and 5.0"
-        )
-
-    if (rating_data.rating * 2) % 1 != 0:
-        raise HTTPException(
-            status_code=400,
-            detail="Rating must use 0.5 star increments"
-        )
+    _validate_rating(rating_data.rating)
 
     movie = (
         db.query(Movie)
@@ -135,17 +156,7 @@ def update_movie_rating(
     current_user: User = Depends(get_current_user)
 ):
 
-    if rating_data.rating < 0.5 or rating_data.rating > 5.0:
-        raise HTTPException(
-            status_code=400,
-            detail="Rating must be between 0.5 and 5.0"
-        )
-
-    if (rating_data.rating * 2) % 1 != 0:
-        raise HTTPException(
-            status_code=400,
-            detail="Rating must use 0.5 star increments"
-        )
+    _validate_rating(rating_data.rating)
 
     rating = (
         db.query(MovieRating)
@@ -221,23 +232,7 @@ def rate_episode(
     # Validate rating
     # -----------------------------------------------------
 
-    if rating_data.rating is None:
-        raise HTTPException(
-            status_code=400,
-            detail="Rating is required"
-        )
-
-    if rating_data.rating < 0.5 or rating_data.rating > 5.0:
-        raise HTTPException(
-            status_code=400,
-            detail="Rating must be between 0.5 and 5.0"
-        )
-
-    if (rating_data.rating * 2) % 1 != 0:
-        raise HTTPException(
-            status_code=400,
-            detail="Rating must use 0.5 star increments"
-        )
+    _validate_rating(rating_data.rating)
 
     # -----------------------------------------------------
     # Check episode
@@ -346,23 +341,7 @@ def update_episode_rating(
     # Validate rating
     # -----------------------------------------------------
 
-    if rating_data.rating is None:
-        raise HTTPException(
-            status_code=400,
-            detail="Rating is required"
-        )
-
-    if rating_data.rating < 0.5 or rating_data.rating > 5.0:
-        raise HTTPException(
-            status_code=400,
-            detail="Rating must be between 0.5 and 5.0"
-        )
-
-    if (rating_data.rating * 2) % 1 != 0:
-        raise HTTPException(
-            status_code=400,
-            detail="Rating must use 0.5 star increments"
-        )
+    _validate_rating(rating_data.rating)
 
     # -----------------------------------------------------
     # Find latest diary entry
@@ -393,6 +372,8 @@ def update_episode_rating(
     entry.rating = rating_data.rating
     entry.review = rating_data.review
     entry.notes = rating_data.notes
+    entry.watched_at = rating_data.watched_at
+    entry.rewatch = rating_data.rewatch
 
     db.commit()
     db.refresh(entry)
@@ -459,17 +440,7 @@ def rate_tv_show(
     # Validate rating
     # -----------------------------------------------------
 
-    if rating_data.rating < 0.5 or rating_data.rating > 5.0:
-        raise HTTPException(
-            status_code=400,
-            detail="Rating must be between 0.5 and 5.0"
-        )
-
-    if (rating_data.rating * 2) % 1 != 0:
-        raise HTTPException(
-            status_code=400,
-            detail="Rating must use 0.5 star increments"
-        )
+    _validate_rating(rating_data.rating)
 
     # -----------------------------------------------------
     # Check TV show
@@ -574,17 +545,7 @@ def update_tv_show_rating(
     # Validate rating
     # -----------------------------------------------------
 
-    if rating_data.rating < 0.5 or rating_data.rating > 5.0:
-        raise HTTPException(
-            status_code=400,
-            detail="Rating must be between 0.5 and 5.0"
-        )
-
-    if (rating_data.rating * 2) % 1 != 0:
-        raise HTTPException(
-            status_code=400,
-            detail="Rating must use 0.5 star increments"
-        )
+    _validate_rating(rating_data.rating)
 
     # -----------------------------------------------------
     # Find rating

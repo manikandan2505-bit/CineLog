@@ -12,12 +12,95 @@ from app.models import (
     User
 )
 from app.security import get_current_user
+from app.services.movie_service import import_movie_data, import_tv_show
+from app.tmdb import get_movie_details as get_tmdb_movie_details
 
 
 router = APIRouter(
     prefix="/watchlist",
     tags=["Watchlist"]
 )
+
+
+# =========================================================
+# TMDB-FIRST WATCHLIST REGISTRATION
+# =========================================================
+
+@router.post("/movies/tmdb/{tmdb_id}", status_code=201)
+async def add_tmdb_movie_to_watchlist(
+    tmdb_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """Create/find a movie by TMDB ID, then save it to this user's watchlist."""
+    try:
+        movie = db.query(Movie).filter(Movie.tmdb_id == tmdb_id).first()
+        if movie is None:
+            movie_data = await get_tmdb_movie_details(tmdb_id)
+            movie = import_movie_data(db=db, movie_data=movie_data)
+            db.flush()
+
+        existing = db.query(WatchlistItem).filter(
+            WatchlistItem.user_id == current_user.id,
+            WatchlistItem.movie_id == movie.id
+        ).first()
+        if existing:
+            db.commit()
+            return {"message": "Movie already exists in your watchlist", "watchlist_id": existing.id,
+                    "movie_id": movie.id, "tmdb_id": movie.tmdb_id, "title": movie.title}
+
+        item = WatchlistItem(user_id=current_user.id, movie_id=movie.id)
+        db.add(item)
+        db.commit()
+        db.refresh(item)
+        return {"message": "Movie added to watchlist", "watchlist_id": item.id,
+                "movie_id": movie.id, "tmdb_id": movie.tmdb_id, "title": movie.title}
+    except HTTPException:
+        db.rollback()
+        raise
+    except Exception as error:
+        db.rollback()
+        print(f"TMDB movie watchlist registration failed for {tmdb_id}: {error!r}")
+        raise HTTPException(status_code=502, detail="Could not register this movie from TMDB")
+
+
+@router.post("/tv-shows/tmdb/{tmdb_id}", status_code=201)
+async def add_tmdb_tv_show_to_watchlist(
+    tmdb_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """Create/find a TV show by TMDB ID, then save it to this user's watchlist."""
+    try:
+        show = db.query(TVShow).filter(TVShow.tmdb_id == tmdb_id).first()
+        if show is None:
+            show = await import_tv_show(db, tmdb_id)
+        else:
+            # Refresh missing catalogue records on an existing show only when needed.
+            if show.number_of_episodes and db.query(Episode).join(Season).filter(Season.tv_show_id == show.id).count() == 0:
+                show = await import_tv_show(db, tmdb_id)
+
+        existing = db.query(WatchlistItem).filter(
+            WatchlistItem.user_id == current_user.id,
+            WatchlistItem.tv_show_id == show.id
+        ).first()
+        if existing:
+            return {"message": "TV show already exists in your watchlist", "watchlist_id": existing.id,
+                    "tv_show_id": show.id, "tmdb_id": show.tmdb_id, "name": show.name}
+
+        item = WatchlistItem(user_id=current_user.id, tv_show_id=show.id)
+        db.add(item)
+        db.commit()
+        db.refresh(item)
+        return {"message": "TV show added to watchlist", "watchlist_id": item.id,
+                "tv_show_id": show.id, "tmdb_id": show.tmdb_id, "name": show.name}
+    except HTTPException:
+        db.rollback()
+        raise
+    except Exception as error:
+        db.rollback()
+        print(f"TMDB TV watchlist registration failed for {tmdb_id}: {error!r}")
+        raise HTTPException(status_code=502, detail="Could not register this TV show from TMDB")
 
 
 # =========================================================
@@ -103,6 +186,7 @@ def get_watchlist(
         result.append({
             "watchlist_id": item.id,
             "movie_id": item.movie_id,
+            "tmdb_id": movie.tmdb_id if movie else None,
             "title": movie.title if movie else None,
             "poster_path": (
                 movie.poster_path

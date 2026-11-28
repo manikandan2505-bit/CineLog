@@ -1,24 +1,47 @@
-# Python
-venv/
-__pycache__/
-*.py[cod]
 
-# Environment variables
+# Python test and cache files
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Generated test data and database snapshots
+backend/test.json
+backend/tmdb_test.json
+cinelog_review_test_schema.sql
+
+# Logs
+*.log
+
+# Keep an example environment template if created
+!.env.example
+
+
+# Environment variables and secrets
 .env
 .env.*
+!.env.example
+**/.env
+**/.env.*
 
-# Node
-node_modules/
-npm-debug.log*
+# Python environments
+venv/
+.venv/
+**/venv/
+**/.venv/
 
-# Build
-dist/
-build/
+# Python cache
+__pycache__/
+**/__pycache__/
+*.py[cod]
 
 # IDE
 .idea/
 .vscode/
 
-# OS
-.DS_Store
-Thumbs.db
+# User uploads
+backend/uploads/
+backend/app/uploads/
+
+# Build files
+frontend/node_modules/
+frontend/dist/

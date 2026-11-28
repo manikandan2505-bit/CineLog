@@ -64,6 +64,7 @@ def get_following_activity(
             "display_name": (
                 entry.user.display_name if entry.user else None
             ),
+            "avatar_url": entry.user.avatar_url if entry.user else None,
             "created_at": entry.watched_at,
             "rating": float(entry.rating) if entry.rating is not None else None,
             "notes": entry.notes,
@@ -118,6 +119,7 @@ def get_following_activity(
             "display_name": (
                 rating.user.display_name if rating.user else None
             ),
+            "avatar_url": rating.user.avatar_url if rating.user else None,
             "created_at": rating.updated_at or rating.created_at,
             "rating": float(rating.rating),
             "movie": {
@@ -156,6 +158,7 @@ def get_following_activity(
             "display_name": (
                 rating.user.display_name if rating.user else None
             ),
+            "avatar_url": rating.user.avatar_url if rating.user else None,
             "created_at": rating.updated_at or rating.created_at,
             "rating": float(rating.rating),
             "show": {
@@ -194,6 +197,7 @@ def get_following_activity(
             "display_name": (
                 review.user.display_name if review.user else None
             ),
+            "avatar_url": review.user.avatar_url if review.user else None,
             "created_at": review.updated_at or review.created_at,
             "review_text": review.review_text,
             "contains_spoilers": review.contains_spoilers,
@@ -234,6 +238,7 @@ def get_following_activity(
             "display_name": (
                 review.user.display_name if review.user else None
             ),
+            "avatar_url": review.user.avatar_url if review.user else None,
             "created_at": review.updated_at or review.created_at,
             "review_text": review.review_text,
             "contains_spoilers": review.contains_spoilers,
@@ -282,6 +287,7 @@ def get_following_activity(
             "display_name": (
                 favorite.user.display_name if favorite.user else None
             ),
+            "avatar_url": favorite.user.avatar_url if favorite.user else None,
             "created_at": favorite.created_at,
             "movie": {
                 "id": movie.id,

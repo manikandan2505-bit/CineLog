@@ -64,11 +64,16 @@ def _tmdb_get(url: str, params: dict | None = None):
                     "-4",
                     "-sS",
                     "--fail",
+                    "--connect-timeout", "15",
+                    "--max-time", "45",
+                    "--retry", "3",
+                    "--retry-delay", "2",
+                    "--retry-all-errors",
                     full_url,
                     "-o",
                     temp_path,
                 ],
-                timeout=60,
+                timeout=180,
             )
 
             if result.returncode != 0:

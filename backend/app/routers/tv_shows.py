@@ -21,9 +21,10 @@ from app.schemas import TVShowDetailsResponse
 from app.schemas import EpisodeDetailsResponse
 from app.tmdb import (
     search_tv_shows,
-    get_tv_show_details,
+    get_tv_show_details as fetch_tmdb_tv_show_details,
     get_season_details
 )
+
 
 
 router = APIRouter(
@@ -73,7 +74,7 @@ async def tv_show_search(query: str):
 async def tv_show_details(tmdb_id: int):
 
     try:
-        show = await get_tv_show_details(tmdb_id)
+        show = await fetch_tmdb_tv_show_details(tmdb_id)
 
         return show
 
@@ -369,7 +370,10 @@ def get_tv_show_details(
 
     review_count = (
         db.query(func.count(ShowReview.id))
-        .filter(ShowReview.tv_show_id == tv_show_id)
+        .filter(
+            ShowReview.tv_show_id == tv_show_id,
+            ShowReview.review_scope == "overall",
+        )
         .scalar()
     )
 
@@ -400,7 +404,8 @@ def get_tv_show_details(
         db.query(ShowReview)
         .filter(
             ShowReview.tv_show_id == tv_show_id,
-            ShowReview.user_id == current_user.id
+            ShowReview.user_id == current_user.id,
+            ShowReview.review_scope == "overall",
         )
         .first()
     )

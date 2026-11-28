@@ -1,8 +1,11 @@
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, UploadFile, File
 from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy.orm import Session
 from sqlalchemy import func,extract,case
 from datetime import date,timedelta
+from pathlib import Path
+from uuid import uuid4
+import os
 
 
 from app.database import get_db
@@ -134,6 +137,47 @@ def get_current_user_profile(
     current_user: User = Depends(get_current_user)
 ):
     return current_user
+
+
+@router.get("/search")
+def search_users(
+    q: str,
+    limit: int = 12,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Search members without exposing private account fields such as email."""
+    query = (q or "").strip()
+    if len(query) < 2:
+        return {"users": []}
+    limit = max(1, min(int(limit), 25))
+    pattern = f"%{query}%"
+    matches = (
+        db.query(User)
+        .filter(
+            User.id != current_user.id,
+            (User.username.ilike(pattern)) | (User.display_name.ilike(pattern)),
+        )
+        .order_by(User.username.asc())
+        .limit(limit)
+        .all()
+    )
+    following_ids = {
+        row[0] for row in db.query(UserFollow.following_id)
+        .filter(UserFollow.follower_id == current_user.id)
+        .all()
+    }
+    return {"users": [
+        {
+            "id": user.id,
+            "username": user.username,
+            "display_name": user.display_name,
+            "bio": user.bio,
+            "avatar_url": user.avatar_url,
+            "is_following": user.id in following_ids,
+        }
+        for user in matches
+    ]}
 
 
 @router.get("/{username}", response_model=PublicUserProfileResponse)
@@ -1321,6 +1365,84 @@ def get_most_reviewed_shows(
         ]
     }
 
+
+
+
+AVATAR_DIR = Path(__file__).resolve().parents[1] / "uploads" / "avatars"
+AVATAR_DIR.mkdir(parents=True, exist_ok=True)
+MAX_AVATAR_BYTES = 5 * 1024 * 1024
+ALLOWED_AVATAR_TYPES = {
+    "image/jpeg": (".jpg", lambda data: data.startswith(b"\xff\xd8\xff")),
+    "image/png": (".png", lambda data: data.startswith(b"\x89PNG\r\n\x1a\n")),
+    "image/webp": (".webp", lambda data: (
+        len(data) >= 12 and data.startswith(b"RIFF") and data[8:12] == b"WEBP"
+    )),
+    "image/gif": (".gif", lambda data: data.startswith((b"GIF87a", b"GIF89a"))),
+}
+
+
+@router.post("/me/avatar", response_model=UserResponse)
+async def upload_profile_avatar(
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    avatar_type = ALLOWED_AVATAR_TYPES.get((file.content_type or "").lower())
+    if not avatar_type:
+        raise HTTPException(status_code=400, detail="Choose a JPG, PNG, WEBP or GIF image.")
+
+    content = await file.read(MAX_AVATAR_BYTES + 1)
+    if not content:
+        raise HTTPException(status_code=400, detail="The selected image is empty.")
+    if len(content) > MAX_AVATAR_BYTES:
+        raise HTTPException(status_code=413, detail="Profile pictures must be 5 MB or smaller.")
+
+    extension, signature_check = avatar_type
+    if not signature_check(content):
+        raise HTTPException(
+            status_code=400,
+            detail="The uploaded file contents do not match the selected image format.",
+        )
+
+    filename = f"user_{current_user.id}_{uuid4().hex}{extension}"
+    destination = AVATAR_DIR / filename
+    destination.write_bytes(content)
+
+    old_url = current_user.avatar_url
+    current_user.avatar_url = f"/uploads/avatars/{filename}"
+    try:
+        db.commit()
+        db.refresh(current_user)
+    except Exception:
+        db.rollback()
+        destination.unlink(missing_ok=True)
+        raise
+
+    # Remove only a previous avatar stored by this application.
+    if old_url and old_url.startswith("/uploads/avatars/"):
+        old_file = AVATAR_DIR / Path(old_url).name
+        if old_file.exists() and old_file != destination:
+            old_file.unlink(missing_ok=True)
+
+    return current_user
+
+
+@router.delete("/me/avatar", response_model=UserResponse)
+def remove_profile_avatar(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    old_url = current_user.avatar_url
+    current_user.avatar_url = None
+    db.commit()
+    db.refresh(current_user)
+
+    if old_url and old_url.startswith("/uploads/avatars/"):
+        old_file = AVATAR_DIR / Path(old_url).name
+        if old_file.exists():
+            old_file.unlink(missing_ok=True)
+
+    return current_user
 
 @router.put("/me", response_model=UserResponse)
 def update_current_user_profile(

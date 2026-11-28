@@ -4,7 +4,9 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session,joinedload
 
 from app.database import get_db
-from app.models import User, List,Movie, TVShow, ListItem
+from app.models import User, List, Movie, TVShow, ListItem
+from app.services.movie_service import import_movie_data, import_tv_show
+from app.tmdb import get_movie_details, get_tv_show_details
 from app.security import get_current_user
 
 router = APIRouter(prefix="/lists", tags=["Lists"])
@@ -30,6 +32,8 @@ class ListResponse(BaseModel):
 class ListItemCreate(BaseModel):
     movie_id: int | None = None
     tv_show_id: int | None = None
+    tmdb_id: int | None = Field(default=None, gt=0)
+    media_type: str | None = None
     position: int | None = Field(default=None, ge=1)
 
 
@@ -81,17 +85,18 @@ def get_my_lists(
 
 
 @router.post("/{list_id}/items", status_code=201)
-def add_list_item(
+async def add_list_item(
     list_id: int,
     item_data: ListItemCreate,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    if (item_data.movie_id is None) == (item_data.tv_show_id is None):
-        raise HTTPException(
-            status_code=422,
-            detail="Provide exactly one of movie_id or tv_show_id.",
-        )
+    supplied_local = int(item_data.movie_id is not None) + int(item_data.tv_show_id is not None)
+    if item_data.tmdb_id is not None:
+        if supplied_local or item_data.media_type not in {"movie", "tv"}:
+            raise HTTPException(status_code=422, detail="For TMDB titles provide tmdb_id and media_type ('movie' or 'tv') only.")
+    elif supplied_local != 1:
+        raise HTTPException(status_code=422, detail="Provide exactly one local movie_id or tv_show_id, or a TMDB ID and media_type.")
 
     user_list = (
         db.query(List)
@@ -108,24 +113,34 @@ def add_list_item(
             detail="List not found.",
         )
 
-    if item_data.movie_id is not None:
-        movie = db.query(Movie).filter(
-            Movie.id == item_data.movie_id
-        ).first()
-
-        if not movie:
-            raise HTTPException(status_code=404, detail="Movie not found.")
-
-    if item_data.tv_show_id is not None:
-        show = db.query(TVShow).filter(
-            TVShow.id == item_data.tv_show_id
-        ).first()
-
-        if not show:
-            raise HTTPException(
-                status_code=404,
-                detail="TV show not found.",
-            )
+    # Resolve TMDB titles automatically; users never need to import first.
+    try:
+        if item_data.tmdb_id is not None and item_data.media_type == "movie":
+            movie = db.query(Movie).filter(Movie.tmdb_id == item_data.tmdb_id).first()
+            if not movie:
+                movie_data = await get_movie_details(item_data.tmdb_id)
+                movie = import_movie_data(db, movie_data)
+                db.flush()
+            item_data.movie_id = movie.id
+        elif item_data.tmdb_id is not None and item_data.media_type == "tv":
+            show = db.query(TVShow).filter(TVShow.tmdb_id == item_data.tmdb_id).first()
+            if not show:
+                show = await import_tv_show(db, item_data.tmdb_id)
+            item_data.tv_show_id = show.id
+        elif item_data.movie_id is not None:
+            movie = db.query(Movie).filter(Movie.id == item_data.movie_id).first()
+            if not movie:
+                raise HTTPException(status_code=404, detail="Movie not found.")
+        elif item_data.tv_show_id is not None:
+            show = db.query(TVShow).filter(TVShow.id == item_data.tv_show_id).first()
+            if not show:
+                raise HTTPException(status_code=404, detail="TV show not found.")
+    except HTTPException:
+        db.rollback()
+        raise
+    except Exception as error:
+        db.rollback()
+        raise HTTPException(status_code=502, detail=f"Could not register this title from TMDB: {error}") from error
 
 
     # Prevent duplicate movies or TV shows in the same list

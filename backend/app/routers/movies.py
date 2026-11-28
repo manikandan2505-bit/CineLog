@@ -4,11 +4,14 @@ from sqlalchemy import func
 
 from app.database import get_db
 from app.security import get_current_user
-from app.schemas import MovieResponse
+
+from app.schemas import MovieResponse, MovieDetailsResponse
+
 from app.services.movie_service import (
     import_movie_data,
-    get_movie_by_id
+    get_movie_by_id,
 )
+
 from app.models import (
     Movie,
     Favorite,
@@ -16,26 +19,31 @@ from app.models import (
     MovieReview,
     DiaryEntry,
     WatchlistItem,
-    User
+    User,
 )
 
-from app.schemas import MovieDetailsResponse
-from app.tmdb import search_movies, get_movie_details
+from app.tmdb import (
+    search_movies,
+    get_movie_details as get_tmdb_movie_details,
+)
 
 
 router = APIRouter(
     prefix="/movies",
-    tags=["Movies"]
+    tags=["Movies"],
 )
 
 
+# --------------------------------------------------
+# Search movies using TMDB
+# --------------------------------------------------
+
 @router.get("/search")
 async def movie_search(query: str):
-
     if not query.strip():
         raise HTTPException(
             status_code=400,
-            detail="Search query cannot be empty"
+            detail="Search query cannot be empty",
         )
 
     try:
@@ -43,85 +51,106 @@ async def movie_search(query: str):
 
         return {
             "query": query,
-            "results": results.get("results", [])
+            "results": results.get("results", []),
         }
 
     except Exception as error:
+        print(f"Movie search error: {error!r}")
+
         raise HTTPException(
             status_code=500,
-            detail=str(error)
-        )
+            detail="Failed to search movies on TMDB",
+        ) from error
+
+
+# --------------------------------------------------
+# Get movie details directly from TMDB
+# --------------------------------------------------
+
 @router.get("/tmdb/{tmdb_id}")
-async def movie_details(tmdb_id: int):
-
+async def movie_details_from_tmdb(tmdb_id: int):
     try:
-        movie = await get_movie_details(tmdb_id)
-
+        movie = await get_tmdb_movie_details(tmdb_id)
         return movie
 
     except Exception as error:
+        print(
+            f"TMDB movie details error for ID "
+            f"{tmdb_id}: {error!r}"
+        )
+
         raise HTTPException(
             status_code=500,
-            detail="Failed to fetch movie details from TMDB"
-        )
+            detail="Failed to fetch movie details from TMDB",
+        ) from error
+
+
+# --------------------------------------------------
+# Import a movie from TMDB into the local database
+# --------------------------------------------------
+
 @router.post("/import/{tmdb_id}")
 async def import_movie(
     tmdb_id: int,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
 ):
-
     try:
-        # Get complete movie data from TMDB
-        movie_data = await get_movie_details(tmdb_id)
+        # Fetch complete movie data from TMDB
+        movie_data = await get_tmdb_movie_details(tmdb_id)
 
-        # Import movie, genres, cast and crew
+        # Import movie, genres, cast, and crew
         movie = import_movie_data(
             db=db,
-            movie_data=movie_data
+            movie_data=movie_data,
         )
 
-        # Save all changes
+        # Save changes
         db.commit()
+        db.refresh(movie)
 
         return {
             "message": "Movie imported successfully",
             "movie_id": movie.id,
             "tmdb_id": movie.tmdb_id,
-            "title": movie.title
+            "title": movie.title,
         }
 
     except Exception as error:
         db.rollback()
 
-        print("IMPORT ERROR:", repr(error))
+        print(f"Movie import error: {error!r}")
 
         raise HTTPException(
             status_code=500,
-            detail="Failed to import movie"
-        )
+            detail="Failed to import movie",
+        ) from error
+
+
+# --------------------------------------------------
+# Get all locally stored movies
+# --------------------------------------------------
 
 @router.get("/", response_model=list[MovieResponse])
 def get_movies(
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
 ):
+    return db.query(Movie).all()
 
-    movies = db.query(Movie).all()
 
-    return movies
+# --------------------------------------------------
+# Get locally stored movie details for the current user
+# --------------------------------------------------
 
 @router.get(
     "/{movie_id}/details",
-    response_model=MovieDetailsResponse
+    response_model=MovieDetailsResponse,
 )
 def get_movie_details(
     movie_id: int,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(get_current_user),
 ):
-    # -----------------------------------
     # Get movie
-    # -----------------------------------
-
     movie = (
         db.query(Movie)
         .filter(Movie.id == movie_id)
@@ -131,17 +160,14 @@ def get_movie_details(
     if not movie:
         raise HTTPException(
             status_code=404,
-            detail="Movie not found"
+            detail="Movie not found",
         )
 
-    # -----------------------------------
-    # Overall rating
-    # -----------------------------------
-
+    # Overall rating and rating count
     rating_data = (
         db.query(
             func.avg(MovieRating.rating),
-            func.count(MovieRating.id)
+            func.count(MovieRating.id),
         )
         .filter(MovieRating.movie_id == movie_id)
         .first()
@@ -155,25 +181,19 @@ def get_movie_details(
 
     rating_count = int(rating_data[1] or 0)
 
-    # -----------------------------------
     # Review count
-    # -----------------------------------
-
     review_count = (
         db.query(func.count(MovieReview.id))
         .filter(MovieReview.movie_id == movie_id)
         .scalar()
     ) or 0
 
-    # -----------------------------------
     # Current user's rating
-    # -----------------------------------
-
     user_rating_obj = (
         db.query(MovieRating)
         .filter(
             MovieRating.movie_id == movie_id,
-            MovieRating.user_id == current_user.id
+            MovieRating.user_id == current_user.id,
         )
         .first()
     )
@@ -184,15 +204,12 @@ def get_movie_details(
         else None
     )
 
-    # -----------------------------------
     # Current user's review
-    # -----------------------------------
-
     user_review_obj = (
         db.query(MovieReview)
         .filter(
             MovieReview.movie_id == movie_id,
-            MovieReview.user_id == current_user.id
+            MovieReview.user_id == current_user.id,
         )
         .first()
     )
@@ -209,25 +226,21 @@ def get_movie_details(
         else False
     )
 
-    # -----------------------------------
-    # Movie diary
-    # -----------------------------------
-
+    # Current user's diary entries
     diary_entries = (
         db.query(DiaryEntry)
         .filter(
             DiaryEntry.movie_id == movie_id,
-            DiaryEntry.user_id == current_user.id
+            DiaryEntry.user_id == current_user.id,
         )
         .order_by(
             DiaryEntry.watched_at.desc(),
-            DiaryEntry.id.desc()
+            DiaryEntry.id.desc(),
         )
         .all()
     )
 
     watched = len(diary_entries) > 0
-
     watch_count = len(diary_entries)
 
     latest_entry = (
@@ -260,30 +273,30 @@ def get_movie_details(
         else None
     )
 
-    # -----------------------------------
-    # Watchlist
-    # -----------------------------------
-
+    # Watchlist status
     watchlist_item = (
         db.query(WatchlistItem)
         .filter(
             WatchlistItem.user_id == current_user.id,
-            WatchlistItem.movie_id == movie_id
+            WatchlistItem.movie_id == movie_id,
         )
         .first()
     )
 
     in_watchlist = watchlist_item is not None
 
-    in_favorites = db.query(Favorite).filter(
-        Favorite.user_id == current_user.id,
-        Favorite.movie_id == movie_id
-    ).first() is not None
+    # Favorite status
+    in_favorites = (
+        db.query(Favorite)
+        .filter(
+            Favorite.user_id == current_user.id,
+            Favorite.movie_id == movie_id,
+        )
+        .first()
+        is not None
+    )
 
-    # -----------------------------------
-    # Final response
-    # -----------------------------------
-
+    # Return complete movie details
     return MovieDetailsResponse(
         id=movie.id,
         tmdb_id=movie.tmdb_id,
@@ -324,23 +337,28 @@ def get_movie_details(
         latest_watched_at=latest_watched_at,
 
         in_watchlist=in_watchlist,
-        in_favorites = in_favorites
+        in_favorites=in_favorites,
     )
+
+
+# --------------------------------------------------
+# Get a single locally stored movie by its database ID
+# --------------------------------------------------
 
 @router.get("/{movie_id}", response_model=MovieResponse)
 def get_movie(
     movie_id: int,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
 ):
     movie = get_movie_by_id(
         db=db,
-        movie_id=movie_id
+        movie_id=movie_id,
     )
 
     if not movie:
         raise HTTPException(
             status_code=404,
-            detail="Movie not found"
+            detail="Movie not found",
         )
 
     return movie
