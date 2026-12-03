@@ -6,6 +6,12 @@ from datetime import date,timedelta
 from pathlib import Path
 from uuid import uuid4
 import os
+import io
+import logging
+from urllib.parse import urlparse
+
+import cloudinary
+import cloudinary.uploader
 
 
 from app.database import get_db
@@ -1367,6 +1373,86 @@ def get_most_reviewed_shows(
 
 
 
+logger = logging.getLogger(__name__)
+
+CLOUDINARY_CLOUD_NAME = os.getenv("CLOUDINARY_CLOUD_NAME")
+CLOUDINARY_API_KEY = os.getenv("CLOUDINARY_API_KEY")
+CLOUDINARY_API_SECRET = os.getenv("CLOUDINARY_API_SECRET")
+
+CLOUDINARY_ENABLED = all([
+    CLOUDINARY_CLOUD_NAME,
+    CLOUDINARY_API_KEY,
+    CLOUDINARY_API_SECRET,
+])
+
+if CLOUDINARY_ENABLED:
+    cloudinary.config(
+        cloud_name=CLOUDINARY_CLOUD_NAME,
+        api_key=CLOUDINARY_API_KEY,
+        api_secret=CLOUDINARY_API_SECRET,
+        secure=True,
+    )
+
+
+def get_managed_cloudinary_public_id(avatar_url: str | None):
+    if not avatar_url:
+        return None
+
+    parsed = urlparse(avatar_url)
+
+    if parsed.netloc.lower() != "res.cloudinary.com":
+        return None
+
+    parts = parsed.path.strip("/").split("/")
+
+    if "upload" not in parts:
+        return None
+
+    upload_index = parts.index("upload")
+    asset_parts = parts[upload_index + 1:]
+
+    if asset_parts and asset_parts[0].startswith("v"):
+        version = asset_parts[0][1:]
+        if version.isdigit():
+            asset_parts = asset_parts[1:]
+
+    if not asset_parts:
+        return None
+
+    filename = asset_parts[-1]
+
+    if "." in filename:
+        asset_parts[-1] = filename.rsplit(".", 1)[0]
+
+    public_id = "/".join(asset_parts)
+
+    if not public_id.startswith("cinelog/avatars/"):
+        return None
+
+    return public_id
+
+
+def delete_cloudinary_avatar(avatar_url: str | None):
+    if not CLOUDINARY_ENABLED:
+        return
+
+    public_id = get_managed_cloudinary_public_id(avatar_url)
+
+    if not public_id:
+        return
+
+    try:
+        cloudinary.uploader.destroy(
+            public_id,
+            resource_type="image",
+            invalidate=True,
+        )
+    except Exception:
+        logger.warning(
+            "Could not delete old Cloudinary avatar: %s",
+            public_id,
+            exc_info=True,
+        )
 
 AVATAR_DIR = Path(__file__).resolve().parents[1] / "uploads" / "avatars"
 AVATAR_DIR.mkdir(parents=True, exist_ok=True)
@@ -1389,40 +1475,87 @@ async def upload_profile_avatar(
 ):
     avatar_type = ALLOWED_AVATAR_TYPES.get((file.content_type or "").lower())
     if not avatar_type:
-        raise HTTPException(status_code=400, detail="Choose a JPG, PNG, WEBP or GIF image.")
+        raise HTTPException(
+            status_code=400,
+            detail="Choose a JPG, PNG, WEBP or GIF image.",
+        )
 
     content = await file.read(MAX_AVATAR_BYTES + 1)
+
     if not content:
         raise HTTPException(status_code=400, detail="The selected image is empty.")
+
     if len(content) > MAX_AVATAR_BYTES:
-        raise HTTPException(status_code=413, detail="Profile pictures must be 5 MB or smaller.")
+        raise HTTPException(
+            status_code=413,
+            detail="Profile pictures must be 5 MB or smaller.",
+        )
 
     extension, signature_check = avatar_type
+
     if not signature_check(content):
         raise HTTPException(
             status_code=400,
             detail="The uploaded file contents do not match the selected image format.",
         )
 
-    filename = f"user_{current_user.id}_{uuid4().hex}{extension}"
-    destination = AVATAR_DIR / filename
-    destination.write_bytes(content)
-
     old_url = current_user.avatar_url
-    current_user.avatar_url = f"/uploads/avatars/{filename}"
+    new_url = None
+    destination = None
+    cloudinary_public_id = None
+
     try:
+        if CLOUDINARY_ENABLED:
+            result = cloudinary.uploader.upload(
+                io.BytesIO(content),
+                folder="cinelog/avatars",
+                public_id=f"user_{current_user.id}_{uuid4().hex}",
+                resource_type="image",
+                overwrite=False,
+                format=extension.lstrip("."),
+            )
+
+            cloudinary_public_id = result.get("public_id")
+            new_url = result.get("secure_url")
+
+            if not cloudinary_public_id or not new_url:
+                raise RuntimeError("Cloudinary returned an incomplete upload response.")
+
+        else:
+            filename = f"user_{current_user.id}_{uuid4().hex}{extension}"
+            destination = AVATAR_DIR / filename
+            destination.write_bytes(content)
+            new_url = f"/uploads/avatars/{filename}"
+
+        current_user.avatar_url = new_url
         db.commit()
-        db.refresh(current_user)
+
     except Exception:
         db.rollback()
-        destination.unlink(missing_ok=True)
-        raise
 
-    # Remove only a previous avatar stored by this application.
-    if old_url and old_url.startswith("/uploads/avatars/"):
-        old_file = AVATAR_DIR / Path(old_url).name
-        if old_file.exists() and old_file != destination:
-            old_file.unlink(missing_ok=True)
+        if cloudinary_public_id:
+            try:
+                cloudinary.uploader.destroy(
+                    cloudinary_public_id,
+                    resource_type="image",
+                    invalidate=True,
+                )
+            except Exception:
+                logger.exception("Failed to clean up new Cloudinary avatar.")
+
+        if destination and destination.exists():
+            destination.unlink(missing_ok=True)
+
+        raise
+    db.refresh(current_user)
+
+    if old_url and old_url != new_url:
+        if old_url.startswith("/uploads/avatars/"):
+            old_file = AVATAR_DIR / Path(old_url).name
+            if old_file.exists():
+                old_file.unlink(missing_ok=True)
+        else:
+            delete_cloudinary_avatar(old_url)
 
     return current_user
 
@@ -1434,13 +1567,21 @@ def remove_profile_avatar(
 ):
     old_url = current_user.avatar_url
     current_user.avatar_url = None
-    db.commit()
-    db.refresh(current_user)
 
-    if old_url and old_url.startswith("/uploads/avatars/"):
-        old_file = AVATAR_DIR / Path(old_url).name
-        if old_file.exists():
-            old_file.unlink(missing_ok=True)
+    try:
+        db.commit()
+        db.refresh(current_user)
+    except Exception:
+        db.rollback()
+        raise
+
+    if old_url:
+        if old_url.startswith("/uploads/avatars/"):
+            old_file = AVATAR_DIR / Path(old_url).name
+            if old_file.exists():
+                old_file.unlink(missing_ok=True)
+        else:
+            delete_cloudinary_avatar(old_url)
 
     return current_user
 

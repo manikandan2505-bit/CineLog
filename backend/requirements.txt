@@ -22,3 +22,5 @@ pwdlib[argon2]==0.3.1
 python-jose[cryptography]==3.5.0
 python-multipart==0.0.32
 pytest>=8.3,<10
+
+cloudinary==1.47.0
