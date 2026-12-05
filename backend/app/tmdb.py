@@ -114,7 +114,8 @@ def _tmdb_get(url: str, params: dict | None = None):
 
             print(
                 f"TMDB REQUEST FAILED "
-                f"(Attempt {attempt + 1}/6): {error}"
+                f"(Attempt {attempt + 1}/6): "
+                f"{type(error).__name__}"
             )
 
             if attempt < 5:
@@ -122,8 +123,9 @@ def _tmdb_get(url: str, params: dict | None = None):
                 time.sleep(3)
 
     raise RuntimeError(
-        f"TMDB request failed after 6 attempts: {last_error}"
-    )
+        "TMDB request failed after 6 attempts. "
+        "Check sanitized server logs for details."
+    ) from None
 
 
 async def search_movies(query: str):
