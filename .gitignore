@@ -45,3 +45,8 @@ backend/app/uploads/
 # Build files
 frontend/node_modules/
 frontend/dist/
+
+# Production database setup scripts
+backend/create_production_schema.py
+backend/test_tidb_connection.py
+backend/verify_production_schema.py
